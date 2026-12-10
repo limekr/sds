@@ -279,6 +279,7 @@
   let rxPickOpen = null;  // 반응 고르기 창이 열린 기록 id
   let rxWhoOpen = new Set(); // 누른 사람 목록을 펼친 기록 id
   let rxQueue = Promise.resolve(), rxPending = 0, rxLoadedFor = null;
+  let newLogIds = new Set(); // 담당자 화면: 이번에 처음 본 기록 (기록에 '새 기록' 표시)
   const nowKst = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ");
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
@@ -377,7 +378,7 @@
       { id: "d2", owner: "홍길동", date: "2026-10-24", goals: ["식재료 장보기"], content: "동네 마트에서 식재료를 직접 골라 구입했다.", feeling: "필요한 물건을 찾는 데 시간이 걸렸지만 혼자 해냈다.", photos: [], note: "", glucose: null, timing: "" },
       { id: "d3", owner: "김철수", date: "2026-10-20", goals: ["식재료 장보기"], content: "마트 동행 장보기.", feeling: "", photos: [], note: "", glucose: null, timing: "" }
     ],
-    sfails: 0,
+    sfails: 0, seenLogs: new Set(["d2", "d3"]), // 체험: 홍길동의 d1 기록은 담당자가 아직 안 봄
     comments: [
       { id: "c1", logId: "d1", by: "담당자", author: "이담당", text: "두부 요리 잘 하셨네요! 다음에는 국도 함께 끓여 봐요.", at: "2026-10-29 10:12", readP: false, readS: true },
       { id: "c2", logId: "d1", by: "참여자", author: "홍길동", text: "감사합니다. 다음 주에 해 보겠습니다.", at: "2026-10-29 18:40", readP: true, readS: false }
@@ -400,9 +401,10 @@
     return out;
   }
   function demoRxCounts() {
-    const cnt = {};
+    const cnt = {}, logs = {};
+    demoDB.records.forEach((r) => { if (!demoDB.seenLogs.has(r.id)) logs[r.owner] = (logs[r.owner] || 0) + 1; });
     demoDB.reactions.forEach((x) => { const r = demoDB.records.find((y) => y.id === x.logId); if (r && x.cmId && x.role === "참여자" && !x.seenS) cnt[r.owner] = (cnt[r.owner] || 0) + 1; });
-    return Object.keys(cnt).map((k) => ({ name: k, fresh: cnt[k] }));
+    return [...new Set([...Object.keys(cnt), ...Object.keys(logs)])].map((k) => ({ name: k, fresh: cnt[k] || 0, newLogs: logs[k] || 0 }));
   }
   function demoRxAct(b, owner, role, name) {
     const ownLog = demoDB.records.some((r) => r.id === b.logId && r.owner === owner);
@@ -472,6 +474,10 @@
     if (!name) return { ok: false, error: "BAD_REQUEST" };
     const owner = b.as, act = String(b.action).replace(/^staff_/, "");
     if (act === "rxcounts") return { ok: true, counts: demoRxCounts() };
+    if (act === "seelogs") {
+      const fresh = demoDB.records.filter((r) => r.owner === owner && !demoDB.seenLogs.has(r.id)).map((r) => r.id);
+      fresh.forEach((id) => demoDB.seenLogs.add(id)); return { ok: true, newIds: fresh };
+    }
     if (act === "login") {
       const owners = [...new Set(demoDB.records.map((r) => r.owner))];
       return { ok: true, participants: owners.map((o) => ({ name: o, total: demoDB.records.filter((r) => r.owner === o).length, unread: demoCmList(o, true, name).filter((c) => c.isNew).length })) };
@@ -907,7 +913,7 @@
     $("count").textContent = all.length ? all.length + "건" : "";
     $("btnMore").classList.toggle("hidden", all.length <= shown);
     $("list").innerHTML = part.length ? part.map((r) =>
-      '<article class="card entry"><div class="meta"><strong>' + esc(r.date) + "</strong>" +
+      '<article class="card entry"><div class="meta"><strong>' + esc(r.date) + "</strong>" + (staff && newLogIds.has(r.id) ? '<span class="newdot">새 기록</span>' : "") +
       r.goals.map((g) => '<span class="tag">' + esc(g) + "</span>").join("") + "</div>" +
       '<p><span class="lbl">활동내용</span>' + esc(r.content) + "</p>" +
       (r.feeling ? '<p><span class="lbl">활동소감</span>' + esc(r.feeling) + "</p>" : "") +
@@ -1318,6 +1324,7 @@
   });
   function pickNote(p) {
     const parts = [];
+    if (p.newLogs) parts.push("새 기록 " + p.newLogs);
     if (p.unread) parts.push("새 댓글 " + p.unread);
     if (p.rxNew) parts.push("새 반응 " + p.rxNew);
     return parts.length ? " (" + parts.join(", ") + ")" : "";
@@ -1327,9 +1334,13 @@
     if (!staff) return;
     const res = await call("staff_rxcounts", {}, true);
     if (!staff || !res.ok) return;
-    const map = {}; (res.counts || []).forEach((c) => { map[c.name] = c.fresh; });
+    const map = {}; (res.counts || []).forEach((c) => { map[c.name] = c; });
     let changed = false;
-    staff.list.forEach((p) => { if (p.name === staff.pick) return; const n = map[p.name] || 0; if (p.rxNew !== n) { p.rxNew = n; changed = true; } });
+    staff.list.forEach((p) => {
+      const c = map[p.name] || {}, nl = p.name === staff.pick ? 0 : (c.newLogs || 0); // 지금 보고 있는 참여자는 이미 확인함
+      if (p.name !== staff.pick && p.rxNew !== (c.fresh || 0)) { p.rxNew = c.fresh || 0; changed = true; }
+      if ((p.newLogs || 0) !== nl) { p.newLogs = nl; changed = true; }
+    });
     if (changed) renderPick();
   }
   function renderPick() {
@@ -1346,11 +1357,20 @@
     $("sPick").focus();
   }
   $("sPick").addEventListener("change", () => {
-    staff.pick = $("sPick").value; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null; comments = []; records = []; reactions = []; rxPickOpen = null; rxWhoOpen = new Set(); rxLoadedFor = null;
+    staff.pick = $("sPick").value; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null; comments = []; records = []; reactions = []; rxPickOpen = null; rxWhoOpen = new Set(); rxLoadedFor = null; newLogIds = new Set();
     $("recTitleText").textContent = staff.pick ? staff.pick + " 님의 활동 기록" : "참여자 활동 기록";
     setRecords([]); renderNewBadge();
     if (staff.pick) staffLoad(false);
   });
+  // 담당자가 참여자 기록을 열면 '확인함'으로 표시하고, 이번에 처음 본 기록에는 '새 기록' 표시
+  async function seeLogs(picked) {
+    const res = await call("staff_seelogs", {}, true);
+    if (!staff || staff.pick !== picked || !res.ok) return;
+    const ids = res.newIds || [];
+    const p = staff.list.find((x) => x.name === picked);
+    if (p && p.newLogs) { p.newLogs = 0; renderPick(); }
+    if (ids.length) { ids.forEach((id) => newLogIds.add(id)); renderKeepFocus(); status("새 기록 " + ids.length + "건이 있습니다.", "ok"); }
+  }
   async function staffLoad(silent) {
     if (!staff || !staff.pick) return;
     const picked = staff.pick;
@@ -1359,7 +1379,7 @@
     if (!staff || staff.pick !== picked) return;
     if (!res.ok) { if (!silent) status(MSG[res.error] || MSG.SERVER, "err"); return; }
     lastCmLoad = Date.now();
-    loadReactions(silent);
+    loadReactions(silent); seeLogs(picked);
     const cms = res.comments || [];
     const changed = JSON.stringify(res.records) !== JSON.stringify(records) || JSON.stringify(cms) !== JSON.stringify(comments);
     if (silent && !changed) return;
