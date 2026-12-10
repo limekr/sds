@@ -103,9 +103,11 @@
   .rx-who { width:100%; margin:0; padding:8px 12px; list-style:none; border:1px solid var(--line); border-radius:8px; background:var(--card); }
   .rx-who li { padding:4px 0; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .rx-who li .rx-e { font-size:1.2rem; }
-  .cm-rx { margin:8px 0 0; display:flex; gap:8px; align-items:center; flex-wrap:wrap; color:var(--muted); font-size:.9rem; }
-  .cm-rx-btn { min-height:40px; padding:4px 12px; border-radius:999px; font-size:.9rem; }
-  .cm-rx-btn[aria-pressed="true"] { border:2px solid var(--brand); font-weight:700; color:var(--fg, inherit); }
+  .cm-rx-btn { margin-top:8px; min-height:40px; padding:4px 14px 4px 8px; border-radius:999px; font-size:.95rem; display:inline-flex; align-items:center; gap:8px; border:2px solid var(--line); background:none; color:var(--muted); }
+  .cm-rx-ic { width:20px; height:20px; border-radius:50%; border:2px solid currentColor; display:inline-flex; align-items:center; justify-content:center; font-size:.8rem; font-weight:700; line-height:1; }
+  .cm-rx-btn[aria-pressed="true"] { background:var(--brand); border-color:var(--brand); color:var(--brand-ink); font-weight:700; }
+  .cm-rx-btn[aria-pressed="true"] .cm-rx-ic { background:var(--brand-ink); color:var(--brand); border-color:var(--brand-ink); }
+  .cm-rx-done { margin:8px 0 0; color:var(--brand); font-size:.95rem; font-weight:600; }
   .rx-who li button { min-height:36px; padding:4px 12px; font-size:.9rem; }
   button.rec-on { border-color:var(--warn); color:var(--warn); font-weight:700; }
 </style>
@@ -1221,14 +1223,13 @@
   }
   const cmRx = (cid) => reactions.find((x) => x.cmId === cid && x.kind === "확인" && x.n > 0);
   const cmRxFresh = (logId) => reactions.some((x) => x.cmId && x.logId === logId && x.fresh);
-  function cmRxHtml(c) { // 댓글 반응: 상대방 댓글에는 ✅ 확인 버튼, 내 쪽 댓글에는 누가 확인했는지만 표시
+  function cmRxHtml(c) { // 댓글 반응: 상대방 댓글에는 확인 버튼 하나, 내 쪽 댓글에는 확인받았을 때만 한 줄
     if (!rxEnabled) return "";
     const x = cmRx(c.id), side = staff ? "담당자" : "참여자", cid = esc(c.id);
-    if (c.by === side) return x ? '<p class="cm-rx' + (x.fresh ? " fresh" : "") + '"><span aria-hidden="true">✅</span> ' + esc(x.who.join(", ")) + " 확인" + (x.fresh ? ' <span class="newdot">새 반응</span>' : "") + "</p>" : "";
-    const on = !!(x && x.mine), others = x ? x.who.filter((w) => w !== rxMe()) : [];
-    return '<div class="cm-rx"><button type="button" class="cm-rx-btn" data-act="rxc" data-cid="' + cid + '" data-log="' + esc(c.logId) + '" aria-pressed="' + on + '" aria-label="' +
-      esc(on ? "확인 표시함. 누르면 취소" : "이 댓글에 확인 표시") + '"><span aria-hidden="true">✅</span> ' + (on ? "확인함" : "확인") + "</button>" +
-      (others.length ? "<span>" + esc(others.join(", ")) + " 확인</span>" : "") + "</div>";
+    if (c.by === side) return x ? '<p class="cm-rx-done"><span aria-hidden="true">✓</span> ' + esc(x.who.join(", ")) + " 확인" + (x.fresh ? ' <span class="newdot">새 반응</span>' : "") + "</p>" : "";
+    const on = !!(x && x.mine);
+    return '<button type="button" class="cm-rx-btn" data-act="rxc" data-cid="' + cid + '" data-log="' + esc(c.logId) + '" aria-pressed="' + on + '" aria-label="' +
+      esc(on ? "확인함. 누르면 취소" : "확인하기") + '"><span class="cm-rx-ic" aria-hidden="true">' + (on ? "✓" : "") + "</span>" + (on ? "확인함" : "확인하기") + "</button>";
   }
   function rxApplyLocal(logId, kind, cmId) { // 누르자마자 화면에 반영 (서버 응답은 뒤에서 맞춤)
     const me = rxMe();
