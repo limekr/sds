@@ -217,7 +217,7 @@
     </div>
 
     <section class="records" aria-labelledby="recTitle">
-      <h2 id="recTitle"><span id="recTitleText">내 활동 기록</span> <span id="count" class="badge" aria-live="polite"></span><span id="newCm" class="badge warnbadge" aria-live="polite"></span><span id="newRx" class="badge warnbadge" aria-live="polite"></span></h2>
+      <h2 id="recTitle"><span id="recTitleText">내 활동 기록</span> <span id="count" class="badge" aria-live="polite"></span><span id="newLog" class="badge warnbadge" aria-live="polite"></span><span id="newCm" class="badge warnbadge" aria-live="polite"></span><span id="newRx" class="badge warnbadge" aria-live="polite"></span></h2>
       <div class="field">
         <label for="fFilter">참여목표별 보기</label>
         <select id="fFilter"><option value="">전체</option></select>
@@ -638,11 +638,11 @@
   }
   function leaveApp(msg, kind) {
     session = null; records = []; clearPhotoUI(); clearAudioUI(); cache.clear();
-    staff = null; comments = []; cmEnabled = DEMO; reactions = []; rxEnabled = DEMO; rxPickOpen = null; rxWhoOpen = new Set(); openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null;
+    staff = null; comments = []; cmEnabled = DEMO; reactions = []; rxEnabled = DEMO; rxPickOpen = null; rxWhoOpen = new Set(); newLogIds = new Set(); openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null;
     photoCache.forEach((u) => URL.revokeObjectURL(u)); photoCache.clear(); audioCache.forEach((u) => URL.revokeObjectURL(u)); audioCache.clear(); wantImgs = []; legacyQueue = []; thumbUploads.length = 0;
     $("list").innerHTML = ""; $("app").classList.add("hidden"); $("btnLogout").classList.add("hidden");
     $("staffBar").classList.add("hidden"); $("formCard").classList.remove("hidden"); $("staffLogin").classList.add("hidden");
-    $("recTitleText").textContent = "내 활동 기록"; $("newCm").textContent = ""; $("newRx").textContent = ""; $("count").textContent = "";
+    $("recTitleText").textContent = "내 활동 기록"; $("newCm").textContent = ""; $("newRx").textContent = ""; $("newLog").textContent = ""; $("count").textContent = "";
     $("login").classList.remove("hidden"); $("who").textContent = "";
     status(msg, kind); $("inName").focus();
   }
@@ -1082,6 +1082,7 @@
     $("newCm").textContent = n ? "새 댓글 " + n : "";
     const nr = reactions.reduce((a, x) => a + (x.fresh || 0), 0);
     $("newRx").textContent = nr ? "새 반응 " + nr : "";
+    $("newLog").textContent = staff && newLogIds.size ? "새 기록 " + newLogIds.size : ""; // 담당자: 이번에 처음 본 기록 수
     if (staff && staff.pick && rxLoadedFor === staff.pick) { // 그 참여자의 반응을 불러온 뒤에만 맞춤
       const p = staff.list.find((x) => x.name === staff.pick);
       if (p && (p.rxNew || 0) !== nr) { p.rxNew = nr; renderPick(); }
@@ -1369,7 +1370,7 @@
     const ids = res.newIds || [];
     const p = staff.list.find((x) => x.name === picked);
     if (p && p.newLogs) { p.newLogs = 0; renderPick(); }
-    if (ids.length) { ids.forEach((id) => newLogIds.add(id)); renderKeepFocus(); status("새 기록 " + ids.length + "건이 있습니다.", "ok"); }
+    if (ids.length) { ids.forEach((id) => newLogIds.add(id)); renderNewBadge(); renderKeepFocus(); }
   }
   async function staffLoad(silent) {
     if (!staff || !staff.pick) return;
