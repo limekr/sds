@@ -103,6 +103,9 @@
   .rx-who { width:100%; margin:0; padding:8px 12px; list-style:none; border:1px solid var(--line); border-radius:8px; background:var(--card); }
   .rx-who li { padding:4px 0; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .rx-who li .rx-e { font-size:1.2rem; }
+  .cm-rx { margin:8px 0 0; display:flex; gap:8px; align-items:center; flex-wrap:wrap; color:var(--muted); font-size:.9rem; }
+  .cm-rx-btn { min-height:40px; padding:4px 12px; border-radius:999px; font-size:.9rem; }
+  .cm-rx-btn[aria-pressed="true"] { border:2px solid var(--brand); font-weight:700; color:var(--fg, inherit); }
   .rx-who li button { min-height:36px; padding:4px 12px; font-size:.9rem; }
   button.rec-on { border-color:var(--warn); color:var(--warn); font-weight:700; }
 </style>
@@ -377,14 +380,15 @@
       { id: "c1", logId: "d1", by: "담당자", author: "이담당", text: "두부 요리 잘 하셨네요! 다음에는 국도 함께 끓여 봐요.", at: "2026-10-29 10:12", readP: false, readS: true },
       { id: "c2", logId: "d1", by: "참여자", author: "홍길동", text: "감사합니다. 다음 주에 해 보겠습니다.", at: "2026-10-29 18:40", readP: true, readS: false }
     ],
-    reactions: [{ logId: "d1", role: "담당자", who: "이담당", kind: "하트", seenP: false, seenS: true }, { logId: "d1", role: "담당자", who: "이담당", kind: "좋아요", seenP: false, seenS: true }] };
+    reactions: [{ logId: "d1", role: "담당자", who: "이담당", kind: "하트", seenP: false, seenS: true }, { logId: "d1", role: "담당자", who: "이담당", kind: "좋아요", seenP: false, seenS: true }, { logId: "d1", cmId: "c1", role: "참여자", who: "홍길동", kind: "확인", seenP: true, seenS: false }] };
   // 반응 목록 (실제 서버 Reactions.gs도 같은 모양으로 답함)
   function demoRxList(owner, role, name) {
     const ids = new Set(demoDB.records.filter((r) => r.owner === owner).map((r) => r.id)), map = {}, out = [];
     demoDB.reactions.forEach((x) => {
       if (!ids.has(x.logId)) return;
-      const key = x.logId + "|" + x.kind;
-      if (!map[key]) { map[key] = { logId: x.logId, kind: x.kind, n: 0, mine: false, fresh: 0, who: [] }; out.push(map[key]); }
+      if (x.cmId && !demoDB.comments.some((c) => c.id === x.cmId)) return; // 지워진 댓글의 반응은 빠짐
+      const key = x.logId + "|" + (x.cmId || "") + "|" + x.kind;
+      if (!map[key]) { map[key] = { logId: x.logId, kind: x.kind, n: 0, mine: false, fresh: 0, who: [] }; if (x.cmId) map[key].cmId = x.cmId; out.push(map[key]); }
       const m = map[key];
       m.n++; m.who.push(x.role === "담당자" ? x.who + " 담당자" : x.who);
       if (x.role === role && x.who === name) m.mine = true;
@@ -407,11 +411,16 @@
       return out();
     }
     if (b.action !== "react") return null;
-    if (!(RX_KINDS.some((x) => x.k === b.kind) || RX_OLD[b.kind]) || !ownLog) return { ok: false, error: "BAD_REQUEST" };
-    const i = demoDB.reactions.findIndex((x) => x.logId === b.logId && x.role === role && x.who === name && x.kind === b.kind);
+    let cmId = "", logId = b.logId;
+    if (String(b.logId).indexOf("c:") === 0) { // 댓글 반응: 상대방 댓글에 '확인'만
+      cmId = b.logId.slice(2); const c = demoDB.comments.find((y) => y.id === cmId);
+      if (!c || c.by === role || b.kind !== "확인" || !demoDB.records.some((r) => r.id === c.logId && r.owner === owner)) return { ok: false, error: "BAD_REQUEST" };
+      logId = c.logId;
+    } else if (!(RX_KINDS.some((x) => x.k === b.kind) || RX_OLD[b.kind]) || !ownLog) return { ok: false, error: "BAD_REQUEST" };
+    const i = demoDB.reactions.findIndex((x) => x.logId === logId && (x.cmId || "") === cmId && x.role === role && x.who === name && x.kind === b.kind);
     if (i >= 0) demoDB.reactions.splice(i, 1);
     else if (!RX_KINDS.some((x) => x.k === b.kind)) return { ok: false, error: "BAD_REQUEST" };
-    else demoDB.reactions.push({ logId: b.logId, role, who: name, kind: b.kind, seenP: role === "참여자", seenS: role === "담당자" });
+    else demoDB.reactions.push({ logId, cmId: cmId || undefined, role, who: name, kind: b.kind, seenP: role === "참여자", seenS: role === "담당자" });
     return out({ on: i < 0 });
   }
   const cmText = (t) => String(t == null ? "" : t).trim().slice(0, 1000);
@@ -1078,7 +1087,7 @@
     if (!cmEnabled || !r.id) return "";
     const list = cmBy(r.id), nn = list.filter((c) => c.isNew).length, open = openLogs.has(r.id), id = esc(r.id);
     let h = '<div class="cm"><button type="button" class="cm-toggle" data-act="cm" data-id="' + id + '" aria-expanded="' + open + '">' +
-      (open ? "댓글 접기" : "댓글 " + list.length + "개") + (nn ? ' <span class="newdot">새 댓글 ' + nn + "</span>" : "") + "</button>";
+      (open ? "댓글 접기" : "댓글 " + list.length + "개") + (nn ? ' <span class="newdot">새 댓글 ' + nn + "</span>" : "") + (!open && cmRxFresh(r.id) ? ' <span class="newdot">새 반응</span>' : "") + "</button>";
     if (open) {
       h += '<div class="cm-box">' + (list.length ? list.map(cmItemHtml).join("") : '<p class="hint">아직 댓글이 없습니다.</p>') +
         '<div class="cm-form"><label for="cmNew-' + id + '">댓글 쓰기</label>' +
@@ -1096,7 +1105,7 @@
         '<div class="row actions"><button type="button" class="primary" data-act="cmsave" data-cid="' + cid + '">저장</button>' +
         '<button type="button" data-act="cmeditno" data-cid="' + cid + '">취소</button></div>';
     } else {
-      h += "<p>" + esc(c.text) + "</p>";
+      h += "<p>" + esc(c.text) + "</p>" + cmRxHtml(c);
       if (c.mine) {
         if (pendingCmDel === c.id) {
           h += '<div class="confirm" role="alertdialog" aria-label="댓글 삭제 확인"><p>이 댓글을 삭제할까요?</p><div class="row">' +
@@ -1121,6 +1130,7 @@
       if (openLogs.has(id)) openLogs.delete(id); else openLogs.add(id);
       editingCm = null; pendingCmDel = null; renderList();
       focusSel('.cm-toggle[data-id="' + CSS.escape(id) + '"]');
+      if (openLogs.has(id) && cmRxFresh(id)) rxSend("readreactions", { logId: id }); // 댓글 반응도 펼치면 읽음 처리
       if (openLogs.has(id) && cmBy(id).some((c) => c.isNew)) { // 펼치면 읽은 것으로 처리 (이번 화면에서는 '새' 표시를 그대로 둠)
         const res = await call(pre + "readcomments", { logId: id });
         if (res.ok) { comments = res.comments || comments; renderNewBadge(); }
@@ -1175,7 +1185,7 @@
     if ((changed || !was || !silent) && !(silent && typing)) renderList();
   }
   /* ---------- 반응 (카톡식: 요약 칩 + '반응' 버튼으로 고르기) ---------- */
-  const rxOf = (logId) => reactions.filter((x) => x.logId === logId && x.n > 0).sort((a, b) => rxOrder(a.kind) - rxOrder(b.kind));
+  const rxOf = (logId) => reactions.filter((x) => x.logId === logId && !x.cmId && x.n > 0).sort((a, b) => rxOrder(a.kind) - rxOrder(b.kind));
   const rxMe = () => (staff ? staff.name + " 담당자" : session.name);
   function reactionsHtml(r) {
     if (!rxEnabled || !r.id) return "";
@@ -1209,11 +1219,22 @@
       const el = document.querySelector(sel); if (el) el.focus();
     }
   }
-  function rxApplyLocal(logId, kind) { // 누르자마자 화면에 반영 (서버 응답은 뒤에서 맞춤)
+  const cmRx = (cid) => reactions.find((x) => x.cmId === cid && x.kind === "확인" && x.n > 0);
+  const cmRxFresh = (logId) => reactions.some((x) => x.cmId && x.logId === logId && x.fresh);
+  function cmRxHtml(c) { // 댓글 반응: 상대방 댓글에는 ✅ 확인 버튼, 내 쪽 댓글에는 누가 확인했는지만 표시
+    if (!rxEnabled) return "";
+    const x = cmRx(c.id), side = staff ? "담당자" : "참여자", cid = esc(c.id);
+    if (c.by === side) return x ? '<p class="cm-rx' + (x.fresh ? " fresh" : "") + '"><span aria-hidden="true">✅</span> ' + esc(x.who.join(", ")) + " 확인" + (x.fresh ? ' <span class="newdot">새 반응</span>' : "") + "</p>" : "";
+    const on = !!(x && x.mine), others = x ? x.who.filter((w) => w !== rxMe()) : [];
+    return '<div class="cm-rx"><button type="button" class="cm-rx-btn" data-act="rxc" data-cid="' + cid + '" data-log="' + esc(c.logId) + '" aria-pressed="' + on + '" aria-label="' +
+      esc(on ? "확인 표시함. 누르면 취소" : "이 댓글에 확인 표시") + '"><span aria-hidden="true">✅</span> ' + (on ? "확인함" : "확인") + "</button>" +
+      (others.length ? "<span>" + esc(others.join(", ")) + " 확인</span>" : "") + "</div>";
+  }
+  function rxApplyLocal(logId, kind, cmId) { // 누르자마자 화면에 반영 (서버 응답은 뒤에서 맞춤)
     const me = rxMe();
-    let x = reactions.find((y) => y.logId === logId && y.kind === kind);
+    let x = reactions.find((y) => y.logId === logId && (y.cmId || "") === (cmId || "") && y.kind === kind);
     if (x && x.mine) { x.n--; x.mine = false; x.who = x.who.filter((w) => w !== me); if (x.n <= 0) reactions = reactions.filter((y) => y !== x); return false; }
-    if (!x) { x = { logId, kind, n: 0, mine: false, fresh: 0, who: [] }; reactions.push(x); }
+    if (!x) { x = { logId, kind, n: 0, mine: false, fresh: 0, who: [] }; if (cmId) x.cmId = cmId; reactions.push(x); }
     x.n++; x.mine = true; x.who.push(me); return true;
   }
   function rxSend(action, payload, onDone) { // 요청은 순서대로 보내고, 모두 끝났을 때 서버 결과로 맞춤
@@ -1237,6 +1258,12 @@
       if (rxWhoOpen.has(id)) rxWhoOpen.delete(id); else rxWhoOpen.add(id);
       renderList(); focusSel('#list .rx-sum[data-id="' + CSS.escape(id) + '"]');
       if (rxWhoOpen.has(id) && rxOf(id).some((x) => x.fresh)) rxSend("readreactions", { logId: id }); // 펼치면 읽은 것으로 처리
+    } else if (act === "rxc") { // 댓글에 ✅ 확인
+      const cid = b.dataset.cid, on = rxApplyLocal(b.dataset.log, "확인", cid);
+      renderNewBadge(); renderList();
+      focusSel('#list .cm-rx-btn[data-cid="' + CSS.escape(cid) + '"]');
+      status(on ? "댓글에 확인 표시를 했습니다." : "댓글 확인 표시를 취소했습니다.", "ok");
+      rxSend("react", { logId: "c:" + cid, kind: "확인" });
     } else if (act === "rxk") {
       const on = rxApplyLocal(id, kind);
       rxPickOpen = null; renderNewBadge(); renderList();
