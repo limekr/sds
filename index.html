@@ -389,6 +389,7 @@
     demoDB.reactions.forEach((x) => {
       if (!ids.has(x.logId)) return;
       if (x.cmId && !demoDB.comments.some((c) => c.id === x.cmId)) return; // 지워진 댓글의 반응은 빠짐
+      if (!x.cmId && x.role === "참여자") return; // 기록 반응은 담당자 것만
       const key = x.logId + "|" + (x.cmId || "") + "|" + x.kind;
       if (!map[key]) { map[key] = { logId: x.logId, kind: x.kind, n: 0, mine: false, fresh: 0, who: [] }; if (x.cmId) map[key].cmId = x.cmId; out.push(map[key]); }
       const m = map[key];
@@ -400,7 +401,7 @@
   }
   function demoRxCounts() {
     const cnt = {};
-    demoDB.reactions.forEach((x) => { const r = demoDB.records.find((y) => y.id === x.logId); if (r && x.role === "참여자" && !x.seenS) cnt[r.owner] = (cnt[r.owner] || 0) + 1; });
+    demoDB.reactions.forEach((x) => { const r = demoDB.records.find((y) => y.id === x.logId); if (r && x.cmId && x.role === "참여자" && !x.seenS) cnt[r.owner] = (cnt[r.owner] || 0) + 1; });
     return Object.keys(cnt).map((k) => ({ name: k, fresh: cnt[k] }));
   }
   function demoRxAct(b, owner, role, name) {
@@ -418,7 +419,7 @@
       cmId = b.logId.slice(2); const c = demoDB.comments.find((y) => y.id === cmId);
       if (!c || c.by === role || b.kind !== "확인" || !demoDB.records.some((r) => r.id === c.logId && r.owner === owner)) return { ok: false, error: "BAD_REQUEST" };
       logId = c.logId;
-    } else if (!(RX_KINDS.some((x) => x.k === b.kind) || RX_OLD[b.kind]) || !ownLog) return { ok: false, error: "BAD_REQUEST" };
+    } else if (role !== "담당자" || !(RX_KINDS.some((x) => x.k === b.kind) || RX_OLD[b.kind]) || !ownLog) return { ok: false, error: "BAD_REQUEST" }; // 기록 반응은 담당자만
     const i = demoDB.reactions.findIndex((x) => x.logId === logId && (x.cmId || "") === cmId && x.role === role && x.who === name && x.kind === b.kind);
     if (i >= 0) demoDB.reactions.splice(i, 1);
     else if (!RX_KINDS.some((x) => x.k === b.kind)) return { ok: false, error: "BAD_REQUEST" };
@@ -1192,15 +1193,16 @@
   function reactionsHtml(r) {
     if (!rxEnabled || !r.id) return "";
     const list = rxOf(r.id), id = esc(r.id), total = list.reduce((a, x) => a + x.n, 0), fresh = list.reduce((a, x) => a + (x.fresh || 0), 0);
-    const whoOpen = rxWhoOpen.has(r.id) && total > 0, pickOpen = rxPickOpen === r.id;
-    let h = '<div class="rx" role="group" aria-label="' + esc(r.date) + ' 기록 반응">';
+    if (!staff && !total) return ""; // 참여자는 담당자가 남긴 반응을 보기만 함
+    const whoOpen = rxWhoOpen.has(r.id) && total > 0, pickOpen = !!staff && rxPickOpen === r.id;
+    let h = '<div class="rx" role="group" aria-label="' + esc(r.date) + (staff ? ' 기록 반응' : ' 기록에 담당자가 남긴 반응') + '">';
     if (total) {
       const lbl = "반응 " + total + "개: " + list.map((x) => x.kind + " " + x.n).join(", ") + (fresh ? ". 새 반응 " + fresh + "개" : "") + ". 누른 사람 " + (whoOpen ? "접기" : "보기");
       h += '<button type="button" class="rx-sum' + (fresh ? " fresh" : "") + '" data-act="rxwho" data-id="' + id + '" aria-expanded="' + whoOpen + '" aria-label="' + esc(lbl) + '">' +
         list.map((x) => '<span class="rx-e" aria-hidden="true">' + rxEmoji(x.kind) + "</span>").join("") + '<span class="rx-n" aria-hidden="true">' + total + "</span>" +
         (fresh ? '<span class="newdot" aria-hidden="true">새 반응</span>' : "") + "</button>";
     }
-    h += '<button type="button" class="rx-add" data-act="rxpick" data-id="' + id + '" aria-expanded="' + pickOpen + '" aria-label="반응 달기"><span aria-hidden="true">🙂＋</span> 반응</button>';
+    if (staff) h += '<button type="button" class="rx-add" data-act="rxpick" data-id="' + id + '" aria-expanded="' + pickOpen + '" aria-label="반응 달기"><span aria-hidden="true">🙂＋</span> 반응</button>';
     if (pickOpen) {
       h += '<div class="rx-pick" role="group" aria-label="반응 고르기">' + RX_KINDS.map((k) => {
         const x = list.find((y) => y.kind === k.k), on = !!(x && x.mine);
