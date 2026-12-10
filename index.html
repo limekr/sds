@@ -91,6 +91,11 @@
   .audio-box audio, .audio-prev audio { width:100%; display:block; margin-top:6px; }
   .audio-prev { margin-top:10px; }
   .audio-prev .row { margin-top:6px; }
+  .rx { margin-top:12px; display:flex; flex-wrap:wrap; gap:8px; }
+  .rx-btn { min-height:44px; padding:6px 14px; border-radius:999px; font-size:.95rem; }
+  .rx-btn .rx-n { font-weight:700; margin-left:4px; }
+  .rx-btn[aria-pressed="true"] { border:2px solid var(--brand); background:var(--brand); color:var(--brand-ink); font-weight:700; }
+  .rx-who { width:100%; margin:0; color:var(--muted); font-size:.9rem; }
   button.rec-on { border-color:var(--warn); color:var(--warn); font-weight:700; }
 </style>
 </head>
@@ -251,6 +256,11 @@
   let openLogs = new Set();   // 댓글창을 펼친 기록 id
   let drafts = {};            // 쓰다 만 댓글 (다시 그려도 유지)
   let editingCm = null, pendingCmDel = null, cmBusy = false, lastCmLoad = 0;
+  /* 반응 (활동 기록에만, 참여자·담당자 모두 누를 수 있음, 알림 없음) */
+  const RX_KINDS = [{ k: "좋아요", e: "👍" }, { k: "잘했어요", e: "👏" }, { k: "힘내요", e: "💪" }, { k: "고마워요", e: "❤️" }];
+  let reactions = [];     // [{ logId, kind, n, mine, who:[...] }] 서버가 보는 사람 기준으로 mine을 계산해 줌
+  let rxEnabled = DEMO;   // 서버가 반응 기능을 지원할 때만 켜짐 (지원 전에는 반응 버튼을 숨김)
+  let rxBusy = false;
   const nowKst = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ");
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
@@ -321,7 +331,7 @@
     if (DEMO) res = await demo(body);
     else {
       // 조회만 하는 요청은 응답이 없으면 한 번 더 시도(서버가 가끔 요청을 놓칠 때 대비). 저장·삭제 등은 중복 처리를 막기 위해 다시 보내지 않음
-      const readOnly = /^(login|resume|comments|readcomments|staff_login|staff_records|photo|photos|audioGet|staff_audioget)$/.test(action);
+      const readOnly = /^(login|resume|comments|readcomments|staff_login|staff_records|photo|photos|audioGet|staff_audioget|reactions|staff_reactions)$/.test(action);
       const limit = /^(add|update|audioSave)$/.test(action) ? 120000 : readOnly ? 15000 : 30000; // 올리기·저장은 오래 걸릴 수 있어 더 길게
       for (let attempt = 0; attempt < (readOnly ? 2 : 1); attempt++) {
         const ctl = new AbortController();
@@ -353,7 +363,28 @@
     comments: [
       { id: "c1", logId: "d1", by: "담당자", author: "이담당", text: "두부 요리 잘 하셨네요! 다음에는 국도 함께 끓여 봐요.", at: "2026-10-29 10:12", readP: false, readS: true },
       { id: "c2", logId: "d1", by: "참여자", author: "홍길동", text: "감사합니다. 다음 주에 해 보겠습니다.", at: "2026-10-29 18:40", readP: true, readS: false }
-    ] };
+    ],
+    reactions: [{ logId: "d1", role: "담당자", who: "이담당", kind: "잘했어요" }] };
+  // 반응 목록 (실제 서버 Reactions.gs도 같은 모양으로 답함)
+  function demoRxList(owner, role, name) {
+    const ids = new Set(demoDB.records.filter((r) => r.owner === owner).map((r) => r.id)), map = {}, out = [];
+    demoDB.reactions.forEach((x) => {
+      if (!ids.has(x.logId)) return;
+      const key = x.logId + "|" + x.kind;
+      if (!map[key]) { map[key] = { logId: x.logId, kind: x.kind, n: 0, mine: false, who: [] }; out.push(map[key]); }
+      map[key].n++; map[key].who.push(x.role === "담당자" ? x.who + " 담당자" : x.who);
+      if (x.role === role && x.who === name) map[key].mine = true;
+    });
+    return out;
+  }
+  function demoRxAct(b, owner, role, name) {
+    if (b.action === "reactions") return { ok: true, reactions: demoRxList(owner, role, name) };
+    if (b.action !== "react") return null;
+    if (!RX_KINDS.some((x) => x.k === b.kind) || !demoDB.records.some((r) => r.id === b.logId && r.owner === owner)) return { ok: false, error: "BAD_REQUEST" };
+    const i = demoDB.reactions.findIndex((x) => x.logId === b.logId && x.role === role && x.who === name && x.kind === b.kind);
+    if (i >= 0) demoDB.reactions.splice(i, 1); else demoDB.reactions.push({ logId: b.logId, role, who: name, kind: b.kind });
+    return { ok: true, on: i < 0, reactions: demoRxList(owner, role, name) };
+  }
   const cmText = (t) => String(t == null ? "" : t).trim().slice(0, 1000);
   // 보는 사람(참여자 또는 담당자) 기준으로 댓글 목록을 만들어 줌 (실제 서버도 같은 모양으로 답해야 함)
   function demoCmList(owner, asStaff, staffName) {
@@ -411,6 +442,8 @@
     if (act === "records") return { ok: true, records: demoDB.records.filter((r) => r.owner === owner).map((r) => Object.assign({}, r, { audio: demoDB.audio[r.id] ? demoDB.audio[r.id].secs : 0 })), comments: demoCmList(owner, true, name) };
     if (b.action === "photos") return { ok: true, photos: {} };
     if (b.action === "photo") return { ok: false, error: "BAD_REQUEST" };
+    const rx = demoRxAct(Object.assign({}, b, { action: act }), owner, "담당자", name);
+    if (rx) return rx;
     const r = demoCmAct(Object.assign({}, b, { action: act }), owner, true, name);
     return r || { ok: false, error: "BAD_REQUEST" };
   }
@@ -455,6 +488,7 @@
       if (!rec) return { ok: false, error: "BAD_REQUEST" };
       rec.photos.forEach((id) => delete demoDB.photos[id]);
       delete demoDB.audio[rec.id];
+      demoDB.reactions = demoDB.reactions.filter((x) => x.logId !== rec.id);
       demoDB.records.splice(demoDB.records.indexOf(rec), 1);
     }
     const withAudio = (arr) => arr.map((r) => Object.assign({}, r, { audio: demoDB.audio[r.id] ? demoDB.audio[r.id].secs : 0 }));
@@ -474,6 +508,7 @@
     }
     const recs = withAudio(mine());
     if (b.action === "comments") return { ok: true, comments: demoCmList(me, false) };
+    if (b.action === "reactions" || b.action === "react") return demoRxAct(b, me, "참여자", me);
     if (/^(addcomment|editcomment|delcomment|readcomments)$/.test(b.action)) return demoCmAct(b, me, false) || { ok: false, error: "BAD_REQUEST" };
     if (b.action === "photo") return demoDB.photos[b.id] ? { ok: true, mime: "image/jpeg", data: demoDB.photos[b.id] } : { ok: false, error: "BAD_REQUEST" };
     if (b.action === "photos") return { ok: true, mime: "image/jpeg", photos: {} };
@@ -550,12 +585,12 @@
     $("who").textContent = session.name + " 님";
     status("");
     renderGoals(); renderGlucose(); resetForm(); primeThumbs(thumbs); setRecords(recs);
-    loadComments();
+    loadComments(); loadReactions();
     $("addTitle").setAttribute("tabindex", "-1"); $("addTitle").focus();
   }
   function leaveApp(msg, kind) {
     session = null; records = []; clearPhotoUI(); clearAudioUI(); cache.clear();
-    staff = null; comments = []; cmEnabled = DEMO; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null;
+    staff = null; comments = []; cmEnabled = DEMO; reactions = []; rxEnabled = DEMO; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null;
     photoCache.forEach((u) => URL.revokeObjectURL(u)); photoCache.clear(); audioCache.forEach((u) => URL.revokeObjectURL(u)); audioCache.clear(); wantImgs = []; legacyQueue = []; thumbUploads.length = 0;
     $("list").innerHTML = ""; $("app").classList.add("hidden"); $("btnLogout").classList.add("hidden");
     $("staffBar").classList.add("hidden"); $("formCard").classList.remove("hidden"); $("staffLogin").classList.add("hidden");
@@ -836,7 +871,7 @@
       (r.feeling ? '<p><span class="lbl">활동소감</span>' + esc(r.feeling) + "</p>" : "") +
       (r.note ? '<p><span class="lbl">비고</span>' + esc(r.note) + "</p>" : "") +
       (r.photos.length ? '<div class="photos">' + r.photos.map((id, i) => '<img data-id="' + esc(id) + '" alt="' + esc(r.date) + ' 활동 사진 ' + (i + 1) + '" tabindex="0">').join("") + "</div>" : "") +
-      audioHtml(r) + (staff ? "" : actionsHtml(r)) + commentsHtml(r) + "</article>"
+      audioHtml(r) + reactionsHtml(r) + (staff ? "" : actionsHtml(r)) + commentsHtml(r) + "</article>"
     ).join("") : '<div class="card hint">아직 기록이 없습니다.</div>';
     loadPhotos("#list img[data-id]");
   }
@@ -864,6 +899,7 @@
   $("btnCancelEdit").addEventListener("click", () => { resetForm(); status("수정을 취소했습니다.", "ok"); $("list").scrollIntoView({ behavior: "smooth", block: "start" }); });
   $("list").addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-act]"); if (!b) return;
+    if (b.dataset.act === "rx") { rxAction(b); return; }
     if (b.dataset.act.indexOf("cm") === 0) { cmAction(b); return; }
     const id = b.dataset.id, act = b.dataset.act, r = records.find((x) => x.id === id);
     if (act === "edit" && r) startEdit(r);
@@ -1102,10 +1138,50 @@
     const typing = document.activeElement && document.activeElement.matches && document.activeElement.matches("#list textarea");
     if ((changed || !was || !silent) && !(silent && typing)) renderList();
   }
+  /* ---------- 반응 ---------- */
+  function reactionsHtml(r) {
+    if (!rxEnabled || !r.id) return "";
+    const mine = reactions.filter((x) => x.logId === r.id), id = esc(r.id);
+    const btns = RX_KINDS.map((k) => {
+      const x = mine.find((y) => y.kind === k.k) || { n: 0, mine: false, who: [] };
+      // 화면 읽기 프로그램용: "잘했어요, 2명: 이담당 담당자, 홍길동. 내가 누름"
+      const lbl = k.k + ", " + (x.n ? x.n + "명: " + x.who.join(", ") : "아직 없음") + (x.mine ? ". 내가 누름. 다시 누르면 취소" : "");
+      return '<button type="button" class="rx-btn" data-act="rx" data-id="' + id + '" data-k="' + esc(k.k) + '" aria-pressed="' + x.mine + '" aria-label="' + esc(lbl) + '">' +
+        '<span aria-hidden="true">' + k.e + "</span> " + esc(k.k) + (x.n ? '<span class="rx-n">' + x.n + "</span>" : "") + "</button>";
+    }).join("");
+    const names = [...new Set(mine.flatMap((x) => x.who))];
+    return '<div class="rx" role="group" aria-label="' + esc(r.date) + ' 기록에 반응">' + btns +
+      (names.length ? '<p class="rx-who" aria-hidden="true">누른 사람: ' + esc(names.join(", ")) + "</p>" : "") + "</div>";
+  }
+  async function rxAction(b) {
+    if (rxBusy) return;
+    const id = b.dataset.id, kind = b.dataset.k;
+    rxBusy = true; b.disabled = true;
+    const res = await call((staff ? "staff_" : "") + "react", { logId: id, kind });
+    rxBusy = false; b.disabled = false;
+    if (!res.ok) { status(MSG[res.error] || MSG.SERVER, "err"); return; }
+    reactions = res.reactions || []; renderList();
+    status(kind + (res.on ? " 반응을 눌렀습니다." : " 반응을 취소했습니다."), "ok");
+    const again = document.querySelector('#list button[data-act="rx"][data-id="' + CSS.escape(id) + '"][data-k="' + CSS.escape(kind) + '"]');
+    if (again) again.focus();
+  }
+  // 반응 목록을 불러옴. 서버가 아직 반응을 지원하지 않으면 반응 버튼만 숨기고 나머지는 그대로 동작
+  async function loadReactions(silent) {
+    if (!session || (staff && !staff.pick)) return;
+    const who = staff ? staff.pick : session.name;
+    const res = await call(staff ? "staff_reactions" : "reactions", {}, true);
+    if (!session || (staff ? staff.pick : session.name) !== who) return;
+    if (!res.ok) { if (res.error !== "NETWORK") rxEnabled = DEMO; return; }
+    const list = res.reactions || [], changed = JSON.stringify(list) !== JSON.stringify(reactions), was = rxEnabled;
+    reactions = list; rxEnabled = true;
+    const typing = document.activeElement && document.activeElement.matches && document.activeElement.matches("#list textarea");
+    if ((changed || !was || !silent) && !(silent && typing)) renderList();
+  }
+
   document.addEventListener("visibilitychange", () => { // 다른 화면에 갔다 돌아오면 새 댓글 확인
     if (document.visibilityState !== "visible" || !session || Date.now() - lastCmLoad < 30000) return;
     lastCmLoad = Date.now();
-    if (staff) staffLoad(true); else if (cmEnabled) loadComments(true);
+    if (staff) staffLoad(true); else { if (cmEnabled) loadComments(true); loadReactions(true); }
   });
 
   /* ---------- 담당자 모드 ---------- */
@@ -1134,12 +1210,12 @@
     $("staffLogin").classList.add("hidden"); $("login").classList.add("hidden"); $("app").classList.remove("hidden"); $("btnLogout").classList.remove("hidden");
     $("formCard").classList.add("hidden"); $("staffBar").classList.remove("hidden");
     $("who").textContent = staff.name + " 담당자"; status("");
-    cmEnabled = true; comments = []; records = [];
+    cmEnabled = true; comments = []; records = []; reactions = []; rxEnabled = DEMO;
     $("recTitleText").textContent = "참여자 활동 기록"; renderPick(); setRecords([]); renderNewBadge();
     $("sPick").focus();
   }
   $("sPick").addEventListener("change", () => {
-    staff.pick = $("sPick").value; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null; comments = []; records = [];
+    staff.pick = $("sPick").value; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null; comments = []; records = []; reactions = [];
     $("recTitleText").textContent = staff.pick ? staff.pick + " 님의 활동 기록" : "참여자 활동 기록";
     setRecords([]); renderNewBadge();
     if (staff.pick) staffLoad(false);
@@ -1152,6 +1228,7 @@
     if (!staff || staff.pick !== picked) return;
     if (!res.ok) { if (!silent) status(MSG[res.error] || MSG.SERVER, "err"); return; }
     lastCmLoad = Date.now();
+    loadReactions(silent);
     const cms = res.comments || [];
     const changed = JSON.stringify(res.records) !== JSON.stringify(records) || JSON.stringify(cms) !== JSON.stringify(comments);
     if (silent && !changed) return;
