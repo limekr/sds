@@ -158,6 +158,7 @@
         <label for="sPw">담당자 비밀번호</label>
         <input id="sPw" type="password" autocomplete="off" required>
       </div>
+      <label class="check" for="sKeep"><input type="checkbox" id="sKeep" checked><span>이 기기에 사진 저장 <span class="hint">(참여자 기록과 사진이 다음부터 빨리 뜹니다. 공용 기기에서는 꺼 주세요. 끄고 들어오면 저장된 내용을 지웁니다)</span></span></label>
       <div class="row">
         <button class="primary" type="submit" id="btnStaffLogin">들어가기</button>
         <button type="button" id="btnStaffBack">참여자 화면으로</button>
@@ -294,14 +295,14 @@
 
   /* ---------- 이 기기 저장소(IndexedDB): 지난 목록과 작은 사진을 저장해 두었다가 바로 보여 줌 ----------
      '이 기기에서 계속 로그인'을 선택해 기기 열쇠가 있을 때만 사용하며, 나가기(로그아웃)하면 모두 지웁니다. */
-  const cache = (() => {
+  function makeCache(dbName, withFull) {
     let dbp = null;
     function open() {
       if (dbp) return dbp;
       dbp = new Promise((res) => {
         try {
-          const rq = indexedDB.open("sdsCache", 1);
-          rq.onupgradeneeded = () => { rq.result.createObjectStore("kv"); rq.result.createObjectStore("thumb"); };
+          const rq = indexedDB.open(dbName, 1);
+          rq.onupgradeneeded = () => { rq.result.createObjectStore("kv"); rq.result.createObjectStore("thumb"); if (withFull) rq.result.createObjectStore("full"); };
           rq.onsuccess = () => res(rq.result);
           rq.onerror = () => res(null);
           rq.onblocked = () => res(null);
@@ -319,7 +320,10 @@
         } catch (e) { res(null); }
       });
     }
+    const all = withFull ? ["kv", "thumb", "full"] : ["kv", "thumb"];
     return {
+      getKv: (k) => run("kv", "readonly", (t, b) => { const r = t.objectStore("kv").get(k); r.onsuccess = () => { b.v = r.result || null; }; }),
+      putKv: (k, v) => run("kv", "readwrite", (t) => { t.objectStore("kv").put(v, k); }),
       getState: () => run("kv", "readonly", (t, b) => { const r = t.objectStore("kv").get("state"); r.onsuccess = () => { b.v = r.result || null; }; }),
       setState: (v) => run("kv", "readwrite", (t) => { t.objectStore("kv").put(v, "state"); }),
       getThumbs: (ids) => run("thumb", "readonly", (t, b) => {
@@ -327,13 +331,22 @@
         ids.forEach((id) => { const r = st.get(id); r.onsuccess = () => { if (r.result) b.v[id] = r.result; }; });
       }),
       putThumbs: (map) => run("thumb", "readwrite", (t) => { const st = t.objectStore("thumb"); Object.keys(map).forEach((id) => { if (map[id]) st.put(map[id], id); }); }),
+      getFull: (id) => withFull ? run("full", "readonly", (t, b) => { const r = t.objectStore("full").get(id); r.onsuccess = () => { b.v = r.result || null; }; }) : Promise.resolve(null),
+      putFull: (id, v) => withFull ? run("full", "readwrite", (t) => { t.objectStore("full").put(v, id); }) : Promise.resolve(null),
       prune: (keep) => run("thumb", "readwrite", (t) => {
         const st = t.objectStore("thumb"); const ok = new Set(keep); const rq = st.openKeyCursor();
         rq.onsuccess = () => { const c = rq.result; if (c) { if (!ok.has(c.key)) st.delete(c.key); c.continue(); } };
       }),
-      clear: () => run(["kv", "thumb"], "readwrite", (t) => { t.objectStore("kv").clear(); t.objectStore("thumb").clear(); })
+      clear: () => run(all, "readwrite", (t) => { all.forEach((n) => t.objectStore(n).clear()); })
     };
-  })();
+  }
+  const cache = makeCache("sdsCache", false);
+  /* 담당자용 이 기기 저장소: 담당자 입장 화면에서 '이 기기에 사진 저장'을 켜면 참여자별 목록·댓글과 사진(작은 사진·원본)을
+     이 기기에 남겨 두고 다음부터 바로 보여 줍니다. 참여자 저장소와 따로 보관하며, 담당자 나가기로는 지우지 않고
+     '이 기기에 사진 저장'을 끄고 들어오면 모두 지웁니다. */
+  const scache = makeCache("sdsStaffCache", true);
+  function staffCacheOn() { return !!(staff && staff.keep) && (!DEMO || !!window.SDS_TEST_CACHE); }
+  const pcache = () => (cacheOn() ? cache : staffCacheOn() ? scache : null);
   function cacheOn() { return !DEMO && !!(session && session.token); }
   function saveState() {
     if (!cacheOn()) return;
@@ -626,7 +639,7 @@
     if (!map) return;
     const keep = {};
     Object.keys(map).forEach((id) => { if (map[id] && !photoCache.has("t:" + id)) { photoCache.set("t:" + id, b64ToUrl(map[id], "image/jpeg")); keep[id] = map[id]; showId(id, photoCache.get("t:" + id)); } });
-    if (cacheOn() && Object.keys(keep).length) cache.putThumbs(keep);
+    if (pcache() && Object.keys(keep).length) pcache().putThumbs(keep);
   }
   function enterApp(recs, thumbs) {
     $("login").classList.add("hidden"); $("app").classList.remove("hidden"); $("btnLogout").classList.remove("hidden");
@@ -637,7 +650,8 @@
     $("addTitle").setAttribute("tabindex", "-1"); $("addTitle").focus();
   }
   function leaveApp(msg, kind) {
-    session = null; records = []; clearPhotoUI(); clearAudioUI(); cache.clear();
+    if (!staff) cache.clear(); // 담당자가 나갈 때는 이 기기의 참여자 저장 내용을 건드리지 않음
+    session = null; records = []; clearPhotoUI(); clearAudioUI();
     staff = null; comments = []; cmEnabled = DEMO; reactions = []; rxEnabled = DEMO; rxPickOpen = null; rxWhoOpen = new Set(); newLogIds = new Set(); openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null;
     photoCache.forEach((u) => URL.revokeObjectURL(u)); photoCache.clear(); audioCache.forEach((u) => URL.revokeObjectURL(u)); audioCache.clear(); wantImgs = []; legacyQueue = []; thumbUploads.length = 0;
     $("list").innerHTML = ""; $("app").classList.add("hidden"); $("btnLogout").classList.add("hidden");
@@ -996,8 +1010,8 @@
     try {
       while (wantImgs.length) {
         let ids = Array.from(new Set(wantImgs.splice(0).filter((i) => i.isConnected).map((i) => i.dataset.id))).filter((id) => !photoCache.has("t:" + id));
-        if (ids.length && cacheOn()) { // 이 기기에 저장된 작은 사진이 있으면 서버에 묻지 않고 바로 표시
-          const stored = (await cache.getThumbs(ids)) || {};
+        if (ids.length && pcache()) { // 이 기기에 저장된 작은 사진이 있으면 서버에 묻지 않고 바로 표시
+          const stored = (await pcache().getThumbs(ids)) || {};
           Object.keys(stored).forEach((id) => { const u = b64ToUrl(stored[id], "image/jpeg"); photoCache.set("t:" + id, u); showId(id, u); });
           ids = ids.filter((id) => !photoCache.has("t:" + id));
         }
@@ -1010,7 +1024,7 @@
             if (got[id]) { const u = b64ToUrl(got[id], "image/jpeg"); photoCache.set("t:" + id, u); showId(id, u); }
             else if (legacyQueue.indexOf(id) < 0) legacyQueue.push(id);
           });
-          if (cacheOn()) cache.putThumbs(got);
+          if (pcache()) pcache().putThumbs(got);
         }
       }
     } finally { flushing = false; }
@@ -1042,8 +1056,9 @@
         const u = b64ToUrl(res.data, res.mime);
         photoCache.set("t:" + id, u); photoCache.set("f:" + id, u);
         showId(id, u);
+        if (staffCacheOn()) scache.putFull(id, { mime: res.mime, data: res.data });
         const tb = await makeThumb(res.data, res.mime);
-        if (tb) { thumbUploads.push({ id, b64: tb }); if (cacheOn()) cache.putThumbs({ [id]: tb }); }
+        if (tb) { thumbUploads.push({ id, b64: tb }); if (pcache()) pcache().putThumbs({ [id]: tb }); }
       }
     } finally { legacyRunning = false; }
     while (thumbUploads.length && session && !legacyRunning && !flushing) {
@@ -1068,9 +1083,12 @@
     const id = img.dataset.id;
     if (!photoCache.has("f:" + id)) {
       photoCache.set("f:" + id, "");
-      const res = await call("photo", { id });
-      if (res && res.ok) { const u = b64ToUrl(res.data, res.mime); photoCache.set("f:" + id, u); if (img.isConnected && img.classList.contains("big")) img.src = u; }
-      else photoCache.delete("f:" + id);
+      const saved = staffCacheOn() ? await scache.getFull(id) : null; // 담당자: 이 기기에 저장된 원본이 있으면 바로 사용
+      const res = saved && saved.data ? Object.assign({ ok: true }, saved) : await call("photo", { id });
+      if (res && res.ok) {
+        const u = b64ToUrl(res.data, res.mime); photoCache.set("f:" + id, u); if (img.isConnected && img.classList.contains("big")) img.src = u;
+        if (!saved && staffCacheOn()) scache.putFull(id, { mime: res.mime, data: res.data });
+      } else photoCache.delete("f:" + id);
     } else if (photoCache.get("f:" + id) && img.classList.contains("big")) img.src = photoCache.get("f:" + id);
   }
   $("list").addEventListener("click", (e) => { const i = e.target.closest("img[data-id]"); if (i) toggleBig(i); });
@@ -1307,6 +1325,7 @@
   });
 
   /* ---------- 담당자 모드 ---------- */
+  try { if (localStorage.getItem("sdsStaffKeep") === "0") $("sKeep").checked = false; } catch (e) {}
   $("btnStaffOpen").addEventListener("click", () => { status(""); $("login").classList.add("hidden"); $("staffLogin").classList.remove("hidden"); $("sName").focus(); });
   $("btnStaffBack").addEventListener("click", () => { status(""); $("staffLogin").classList.add("hidden"); $("login").classList.remove("hidden"); $("inName").focus(); });
   $("staffForm").addEventListener("submit", async (e) => {
@@ -1315,7 +1334,10 @@
     if (!name) { status("담당자 성명을 입력해 주세요.", "err"); $("sName").focus(); return; }
     if (!pw) { status("담당자 비밀번호를 입력해 주세요.", "err"); $("sPw").focus(); return; }
     $("btnStaffLogin").disabled = true; status("확인하는 중입니다…");
-    staff = { name, pw, list: [], pick: "" }; session = { name, goals: [], timings: [], staff: true };
+    const keep = $("sKeep").checked;
+    try { localStorage.setItem("sdsStaffKeep", keep ? "1" : "0"); } catch (e2) {}
+    if (!keep) scache.clear();
+    staff = { name, pw, list: [], pick: "", keep }; session = { name, goals: [], timings: [], staff: true };
     const res = await call("staff_login");
     $("btnStaffLogin").disabled = false;
     if (!res.ok) { staff = null; session = null; $("sPw").value = ""; status(MSG[res.error] || MSG.SERVER, "err"); $("sPw").focus(); return; }
@@ -1375,20 +1397,33 @@
   async function staffLoad(silent) {
     if (!staff || !staff.pick) return;
     const picked = staff.pick;
-    if (!silent) status("불러오는 중입니다…");
+    let fromSaved = false;
+    if (!silent && staffCacheOn()) { // 이 기기에 저장된 지난 목록이 있으면 먼저 보여 주고, 뒤에서 최신 내용을 확인
+      const saved = await scache.getKv("p:" + picked);
+      if (!staff || staff.pick !== picked) return;
+      if (saved && Array.isArray(saved.records)) {
+        fromSaved = true; comments = saved.comments || []; setRecords(saved.records); renderNewBadge();
+        status("최신 내용을 확인하는 중입니다…");
+      }
+    }
+    if (!silent && !fromSaved) status("불러오는 중입니다…");
     const res = await call("staff_records");
     if (!staff || staff.pick !== picked) return;
-    if (!res.ok) { if (!silent) status(MSG[res.error] || MSG.SERVER, "err"); return; }
+    if (!res.ok) {
+      if (!silent) status(fromSaved ? "저장된 내용을 보여 드리고 있습니다. 인터넷 연결을 확인해 주세요." : (MSG[res.error] || MSG.SERVER), "err");
+      return;
+    }
     lastCmLoad = Date.now();
     loadReactions(silent); seeLogs(picked);
     const cms = res.comments || [];
+    if (staffCacheOn()) scache.putKv("p:" + picked, { records: res.records || [], comments: cms, savedAt: Date.now() });
     const changed = JSON.stringify(res.records) !== JSON.stringify(records) || JSON.stringify(cms) !== JSON.stringify(comments);
-    if (silent && !changed) return;
-    const typing = document.activeElement && document.activeElement.matches && document.activeElement.matches("#list textarea");
     if (!silent) status("");
     primeThumbs(res.thumbs);
+    if ((silent || fromSaved) && !changed) return;
+    const typing = document.activeElement && document.activeElement.matches && document.activeElement.matches("#list textarea");
     comments = cms;
-    if (silent) { records = res.records || []; if (!typing) renderList(); renderNewBadge(); }
+    if (silent || fromSaved) { records = res.records || []; if (!typing) renderKeepFocus(); renderNewBadge(); }
     else { setRecords(res.records); renderNewBadge(); }
   }
 
