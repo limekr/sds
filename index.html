@@ -273,7 +273,7 @@
   let rxEnabled = DEMO;   // 서버가 반응 기능을 지원할 때만 켜짐 (지원 전에는 반응 영역을 숨김)
   let rxPickOpen = null;  // 반응 고르기 창이 열린 기록 id
   let rxWhoOpen = new Set(); // 누른 사람 목록을 펼친 기록 id
-  let rxQueue = Promise.resolve(), rxPending = 0;
+  let rxQueue = Promise.resolve(), rxPending = 0, rxLoadedFor = null;
   const nowKst = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ");
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
@@ -392,6 +392,11 @@
     });
     return out;
   }
+  function demoRxCounts() {
+    const cnt = {};
+    demoDB.reactions.forEach((x) => { const r = demoDB.records.find((y) => y.id === x.logId); if (r && x.role === "참여자" && !x.seenS) cnt[r.owner] = (cnt[r.owner] || 0) + 1; });
+    return Object.keys(cnt).map((k) => ({ name: k, fresh: cnt[k] }));
+  }
   function demoRxAct(b, owner, role, name) {
     const ownLog = demoDB.records.some((r) => r.id === b.logId && r.owner === owner);
     const out = (extra) => Object.assign({ ok: true, reactions: demoRxList(owner, role, name) }, extra || {});
@@ -454,6 +459,7 @@
     const name = String(b.staffName || "").trim().slice(0, 20);
     if (!name) return { ok: false, error: "BAD_REQUEST" };
     const owner = b.as, act = String(b.action).replace(/^staff_/, "");
+    if (act === "rxcounts") return { ok: true, counts: demoRxCounts() };
     if (act === "login") {
       const owners = [...new Set(demoDB.records.map((r) => r.owner))];
       return { ok: true, participants: owners.map((o) => ({ name: o, total: demoDB.records.filter((r) => r.owner === o).length, unread: demoCmList(o, true, name).filter((c) => c.isNew).length })) };
@@ -1058,6 +1064,10 @@
     $("newCm").textContent = n ? "새 댓글 " + n : "";
     const nr = reactions.reduce((a, x) => a + (x.fresh || 0), 0);
     $("newRx").textContent = nr ? "새 반응 " + nr : "";
+    if (staff && staff.pick && rxLoadedFor === staff.pick) { // 그 참여자의 반응을 불러온 뒤에만 맞춤
+      const p = staff.list.find((x) => x.name === staff.pick);
+      if (p && (p.rxNew || 0) !== nr) { p.rxNew = nr; renderPick(); }
+    }
     if (staff && staff.pick) { // 담당자의 참여자 선택 목록에도 새 댓글 수를 맞춰 줌
       const p = staff.list.find((x) => x.name === staff.pick);
       if (p && p.unread !== n) { p.unread = n; renderPick(); }
@@ -1248,7 +1258,7 @@
     if (!session || (staff ? staff.pick : session.name) !== who || rxPending) return;
     if (!res.ok) { if (res.error !== "NETWORK") rxEnabled = DEMO; return; }
     const list = res.reactions || [], changed = JSON.stringify(list) !== JSON.stringify(reactions), was = rxEnabled;
-    reactions = list; rxEnabled = true; renderNewBadge();
+    reactions = list; rxEnabled = true; rxLoadedFor = staff ? staff.pick : null; renderNewBadge();
     const typing = document.activeElement && document.activeElement.matches && document.activeElement.matches("#list textarea");
     if ((changed || !was || !silent) && !(silent && typing)) renderKeepFocus();
   }
@@ -1256,7 +1266,7 @@
   document.addEventListener("visibilitychange", () => { // 다른 화면에 갔다 돌아오면 새 댓글 확인
     if (document.visibilityState !== "visible" || !session || Date.now() - lastCmLoad < 30000) return;
     lastCmLoad = Date.now();
-    if (staff) staffLoad(true); else { if (cmEnabled) loadComments(true); loadReactions(true); }
+    if (staff) { staffLoad(true); loadRxCounts(); } else { if (cmEnabled) loadComments(true); loadReactions(true); }
   });
 
   /* ---------- 담당자 모드 ---------- */
@@ -1274,11 +1284,27 @@
     if (!res.ok) { staff = null; session = null; $("sPw").value = ""; status(MSG[res.error] || MSG.SERVER, "err"); $("sPw").focus(); return; }
     $("sPw").value = ""; $("sName").value = "";
     staff.list = res.participants || [];
-    enterStaff();
+    enterStaff(); loadRxCounts();
   });
+  function pickNote(p) {
+    const parts = [];
+    if (p.unread) parts.push("새 댓글 " + p.unread);
+    if (p.rxNew) parts.push("새 반응 " + p.rxNew);
+    return parts.length ? " (" + parts.join(", ") + ")" : "";
+  }
+  // 담당자: 참여자별 새 반응 수를 불러와 선택 목록에 표시 (서버가 지원하지 않으면 조용히 넘어감)
+  async function loadRxCounts() {
+    if (!staff) return;
+    const res = await call("staff_rxcounts", {}, true);
+    if (!staff || !res.ok) return;
+    const map = {}; (res.counts || []).forEach((c) => { map[c.name] = c.fresh; });
+    let changed = false;
+    staff.list.forEach((p) => { if (p.name === staff.pick) return; const n = map[p.name] || 0; if (p.rxNew !== n) { p.rxNew = n; changed = true; } });
+    if (changed) renderPick();
+  }
   function renderPick() {
     $("sPick").innerHTML = '<option value="">참여자를 선택해 주세요</option>' + staff.list.map((p) =>
-      '<option value="' + esc(p.name) + '">' + esc(p.name) + (p.unread ? " (새 댓글 " + p.unread + ")" : "") + "</option>").join("");
+      '<option value="' + esc(p.name) + '">' + esc(p.name) + pickNote(p) + "</option>").join("");
     $("sPick").value = staff.pick;
   }
   function enterStaff() {
@@ -1290,7 +1316,7 @@
     $("sPick").focus();
   }
   $("sPick").addEventListener("change", () => {
-    staff.pick = $("sPick").value; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null; comments = []; records = []; reactions = []; rxPickOpen = null; rxWhoOpen = new Set();
+    staff.pick = $("sPick").value; openLogs = new Set(); drafts = {}; editingCm = null; pendingCmDel = null; comments = []; records = []; reactions = []; rxPickOpen = null; rxWhoOpen = new Set(); rxLoadedFor = null;
     $("recTitleText").textContent = staff.pick ? staff.pick + " 님의 활동 기록" : "참여자 활동 기록";
     setRecords([]); renderNewBadge();
     if (staff.pick) staffLoad(false);
