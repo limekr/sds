@@ -110,6 +110,8 @@
   .cm-rx-done { margin:8px 0 0; color:var(--brand); font-size:.95rem; font-weight:600; }
   .rx-who li button { min-height:36px; padding:4px 12px; font-size:.9rem; }
   button.rec-on { border-color:var(--warn); color:var(--warn); font-weight:700; }
+  .app-ver { max-width:760px; margin:0 auto; padding:0 16px 24px; text-align:center; color:var(--muted); font-size:.9rem; }
+  .app-ver p { margin:0; }
 </style>
 </head>
 <body>
@@ -230,6 +232,11 @@
     </section>
   </section>
 </main>
+
+<!-- 앱 버전: 수정해서 반영할 때마다 아래 숫자와 날짜를 올려 주세요. (작은 수정은 1.0 → 1.1, 큰 변경은 1.x → 2.0) -->
+<footer class="app-ver">
+  <p>앱 버전 1.0 <span aria-hidden="true">·</span> 2026년 12월 11일 반영</p>
+</footer>
 
 <script src="config.js"></script>
 <script>
