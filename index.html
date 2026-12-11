@@ -138,7 +138,8 @@
       </div>
       <div class="field">
         <label for="inPhone">전화번호 뒷자리 4자리 <span class="hint">(숫자 4개)</span></label>
-        <input id="inPhone" type="tel" inputmode="numeric" pattern="\d{4}" maxlength="4" autocomplete="off" required>
+        <input id="inPhone" type="password" inputmode="numeric" pattern="\d{4}" maxlength="4" autocomplete="off" required>
+        <label class="check" for="inPhoneShow"><input type="checkbox" id="inPhoneShow" data-show-for="inPhone"><span>입력한 숫자 보이기</span></label>
       </div>
       <label class="check" for="inRemember"><input type="checkbox" id="inRemember" checked><span>이 기기에서 계속 로그인 <span class="hint">(다음부터 자동으로 들어옵니다. 공용 기기에서는 꺼 주세요)</span></span></label>
       <button class="primary" type="submit" id="btnLogin">들어가기</button>
@@ -157,6 +158,7 @@
       <div class="field">
         <label for="sPw">담당자 비밀번호</label>
         <input id="sPw" type="password" autocomplete="off" required>
+        <label class="check" for="sPwShow"><input type="checkbox" id="sPwShow" data-show-for="sPw"><span>입력한 비밀번호 보이기</span></label>
       </div>
       <label class="check" for="sKeep"><input type="checkbox" id="sKeep" checked><span>이 기기에 사진 저장 <span class="hint">(참여자 기록과 사진이 다음부터 빨리 뜹니다. 공용 기기에서는 꺼 주세요. 끄고 들어오면 저장된 내용을 지웁니다)</span></span></label>
       <div class="row">
@@ -236,6 +238,18 @@
   const DEMO = !window.APP_CONFIG || !window.APP_CONFIG.API_URL;
   const MAX_PHOTOS = 3, PAGE = 10, MAX_EDGE = 1280, MAX_AUDIO_SECS = 180, MAX_AUDIO_BYTES = 5 * 1024 * 1024;
   const $ = (id) => document.getElementById(id);
+
+  // 비밀번호 입력칸: 기본은 가림(*), '보이기'를 체크하면 그대로 표시 (스크린리더 사용자가 입력값을 확인할 수 있도록)
+  function hideSecret(box) {
+    box.checked = false;
+    $(box.dataset.showFor).type = "password";
+  }
+  document.querySelectorAll("input[data-show-for]").forEach((box) => {
+    box.addEventListener("change", () => { $(box.dataset.showFor).type = box.checked ? "text" : "password"; });
+  });
+  ["loginForm", "staffForm"].forEach((f) => {
+    $(f).addEventListener("submit", () => { $(f).querySelectorAll("input[data-show-for]").forEach(hideSecret); });
+  });
   const MSG = {
     AUTH: "성명 또는 전화번호 뒷자리가 맞지 않습니다. 다시 확인해 주세요.",
     LOCKED: "여러 번 맞지 않아 잠시 쉬어갑니다. 약 10분 뒤에 다시 시도해 주세요.",
