@@ -210,7 +210,7 @@
           <textarea id="fFeeling" maxlength="3000"></textarea>
         </div>
         <div class="field">
-          <label for="fPhotos">사진 <span class="hint">(최대 3장)</span></label>
+          <label for="fPhotos">사진 <span class="hint">(최대 3장 · 움직이는 GIF는 5MB 이내)</span></label>
           <input id="fPhotos" type="file" accept="image/*" multiple>
           <div id="previews" class="previews"></div>
         </div>
@@ -256,9 +256,9 @@
   "use strict";
   const DEMO = !window.APP_CONFIG || !window.APP_CONFIG.API_URL;
   /* 앱 버전 (주.부.빌드). scripts/bump.mjs가 이 두 줄과 version.json을 함께 고칩니다 */
-  const APP_VERSION = "1.0.35";
-  const APP_DATE = "2026-12-14";
-  const MAX_PHOTOS = 3, PAGE = 10, MAX_EDGE = 1280, MAX_AUDIO_SECS = 180, MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+  const APP_VERSION = "1.0.36";
+  const APP_DATE = "2026-12-21";
+  const MAX_PHOTOS = 3, PAGE = 10, MAX_EDGE = 1280, MAX_GIF_BYTES = 5 * 1024 * 1024, MAX_AUDIO_SECS = 180, MAX_AUDIO_BYTES = 5 * 1024 * 1024;
   const $ = (id) => document.getElementById(id);
 
   // 비밀번호 입력칸: 기본은 가림(*), '보이기'를 체크하면 그대로 표시 (스크린리더 사용자가 입력값을 확인할 수 있도록)
@@ -674,7 +674,7 @@
   function primeThumbs(map) { // 서버가 목록과 함께 보낸 작은 사진을 바로 사용
     if (!map) return;
     const keep = {};
-    Object.keys(map).forEach((id) => { if (map[id] && !photoCache.has("t:" + id)) { photoCache.set("t:" + id, b64ToUrl(map[id], "image/jpeg")); keep[id] = map[id]; showId(id, photoCache.get("t:" + id)); } });
+    Object.keys(map).forEach((id) => { if (map[id] && !photoCache.has("t:" + id)) { photoCache.set("t:" + id, photoUrl(map[id], "image/jpeg")); keep[id] = map[id]; showId(id, photoCache.get("t:" + id)); } });
     if (pcache() && Object.keys(keep).length) pcache().putThumbs(keep);
   }
   function enterApp(recs, thumbs) {
@@ -742,7 +742,17 @@
   }
 
   /* 사진: 브라우저에서 크기를 줄여서 올립니다 */
+  async function isGifFile(file) {
+    if (file.type === "image/gif" || /\.gif$/i.test(file.name || "")) return true;
+    const h = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    return h[0] === 0x47 && h[1] === 0x49 && h[2] === 0x46 && h[3] === 0x38; // "GIF8"
+  }
   async function shrink(file) {
+    if (await isGifFile(file)) { // 움직이는 GIF는 줄이거나 JPEG로 바꾸지 않고 원본 그대로 올림 (바꾸면 첫 장면만 남음)
+      if (file.size > MAX_GIF_BYTES) throw new Error("GIF_BIG");
+      const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); });
+      return { b64: String(url).split(",")[1], url, thumb: "" }; // 작은 사진을 따로 만들지 않아 목록에서도 움직이는 그대로 보임
+    }
     const bmp = await createImageBitmap(file);
     const s = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
     const c = document.createElement("canvas");
@@ -762,7 +772,7 @@
     for (const f of files) {
       if (keepPhotos.length + newPhotos.length >= MAX_PHOTOS) { status("사진은 최대 " + MAX_PHOTOS + "장까지 올릴 수 있습니다.", "err"); break; }
       try { newPhotos.push(await shrink(f)); }
-      catch (err) { status("이 사진은 사용할 수 없습니다. 다른 사진을 선택해 주세요.", "err"); }
+      catch (err) { status(err && err.message === "GIF_BIG" ? "GIF 파일이 너무 큽니다. 5MB 이하로 올려 주세요." : "이 사진은 사용할 수 없습니다. 다른 사진을 선택해 주세요.", "err"); }
     }
     renderPreviews();
   });
@@ -1027,6 +1037,8 @@
   let flushTimer = 0, flushing = false;
   let legacyQueue = [], legacyRunning = false;
   const thumbUploads = [];      // 서버에 저장할 작은 사진 { id, b64 }
+  const isGifB64 = (b64) => /^R0lGOD/.test(b64 || ""); // GIF 파일은 base64가 항상 이 글자로 시작
+  function photoUrl(b64, mime) { return b64ToUrl(b64, isGifB64(b64) ? "image/gif" : mime || "image/jpeg"); }
   function b64ToUrl(b64, mime) { const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); return URL.createObjectURL(new Blob([bytes], { type: mime })); }
   function showId(id, url) {
     document.querySelectorAll('img[data-id="' + CSS.escape(id) + '"]').forEach((i) => { if (i.isConnected) i.src = url; });
@@ -1048,7 +1060,7 @@
         let ids = Array.from(new Set(wantImgs.splice(0).filter((i) => i.isConnected).map((i) => i.dataset.id))).filter((id) => !photoCache.has("t:" + id));
         if (ids.length && pcache()) { // 이 기기에 저장된 작은 사진이 있으면 서버에 묻지 않고 바로 표시
           const stored = (await pcache().getThumbs(ids)) || {};
-          Object.keys(stored).forEach((id) => { const u = b64ToUrl(stored[id], "image/jpeg"); photoCache.set("t:" + id, u); showId(id, u); });
+          Object.keys(stored).forEach((id) => { const u = photoUrl(stored[id], "image/jpeg"); photoCache.set("t:" + id, u); showId(id, u); });
           ids = ids.filter((id) => !photoCache.has("t:" + id));
         }
         for (let k = 0; k < ids.length; k += BATCH) {
@@ -1057,7 +1069,7 @@
           const res = await call("photos", { ids: part });
           const got = res && res.ok && res.photos ? res.photos : {};
           part.forEach((id) => {
-            if (got[id]) { const u = b64ToUrl(got[id], "image/jpeg"); photoCache.set("t:" + id, u); showId(id, u); }
+            if (got[id]) { const u = photoUrl(got[id], "image/jpeg"); photoCache.set("t:" + id, u); showId(id, u); }
             else if (legacyQueue.indexOf(id) < 0) legacyQueue.push(id);
           });
           if (pcache()) pcache().putThumbs(got);
@@ -1089,10 +1101,11 @@
         if (photoCache.has("t:" + id)) continue;
         const res = await call("photo", { id });
         if (!res || !res.ok) { failId(id); continue; }
-        const u = b64ToUrl(res.data, res.mime);
+        const u = photoUrl(res.data, res.mime);
         photoCache.set("t:" + id, u); photoCache.set("f:" + id, u);
         showId(id, u);
         if (staffCacheOn()) scache.putFull(id, { mime: res.mime, data: res.data });
+        if (isGifB64(res.data)) { if (pcache()) pcache().putThumbs({ [id]: res.data }); continue; } // GIF는 정지 사진을 만들지 않고 원본을 이 기기에 저장
         const tb = await makeThumb(res.data, res.mime);
         if (tb) { thumbUploads.push({ id, b64: tb }); if (pcache()) pcache().putThumbs({ [id]: tb }); }
       }
@@ -1122,7 +1135,7 @@
       const saved = staffCacheOn() ? await scache.getFull(id) : null; // 담당자: 이 기기에 저장된 원본이 있으면 바로 사용
       const res = saved && saved.data ? Object.assign({ ok: true }, saved) : await call("photo", { id });
       if (res && res.ok) {
-        const u = b64ToUrl(res.data, res.mime); photoCache.set("f:" + id, u); if (img.isConnected && img.classList.contains("big")) img.src = u;
+        const u = photoUrl(res.data, res.mime); photoCache.set("f:" + id, u); if (img.isConnected && img.classList.contains("big")) img.src = u;
         if (!saved && staffCacheOn()) scache.putFull(id, { mime: res.mime, data: res.data });
       } else photoCache.delete("f:" + id);
     } else if (photoCache.get("f:" + id) && img.classList.contains("big")) img.src = photoCache.get("f:" + id);
